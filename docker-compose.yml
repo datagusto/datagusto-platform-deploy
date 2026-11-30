@@ -1,5 +1,5 @@
 # =============================================================================
-# DataGusto Platform - customer deployment (password login, no Keycloak)
+# DataGusto Platform - customer deployment (proxy, app, PostgreSQL, Keycloak)
 # =============================================================================
 # Prebuilt images only. Nothing here needs the source tree.
 #
@@ -7,7 +7,7 @@
 #   docker compose up -d
 #
 # Only the proxy publishes a port. Everything else stays on the internal
-# network. Optional overrides:
+# network. Keycloak is served by the proxy under /auth. Optional overrides:
 #   -f docker-compose.yml -f docker-compose.tls.yml          serve HTTPS with your own cert
 #   -f docker-compose.yml -f docker-compose.external-db.yml  use an existing PostgreSQL
 # =============================================================================
@@ -19,11 +19,20 @@ x-backend-env: &backend-env
   POSTGRES_USER: ${POSTGRES_USER:-datagusto}
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required (openssl rand -hex 32)}
-  JWT_REFRESH_SECRET_KEY: ${JWT_REFRESH_SECRET_KEY:?JWT_REFRESH_SECRET_KEY is required (openssl rand -hex 32)}
-  JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
-  JWT_REFRESH_TOKEN_EXPIRE_DAYS: ${JWT_REFRESH_TOKEN_EXPIRE_DAYS:-7}
   ENVIRONMENT: production
   PYTHONUNBUFFERED: "1"
+  # Keycloak. The backend reaches it over the internal network, and sends the
+  # browser to the public address, which is the proxy's /auth path.
+  KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth
+  KEYCLOAK_PUBLIC_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (e.g. http://datagusto.example.local)}/auth
+  KEYCLOAK_REALM: datagusto
+  KEYCLOAK_CLIENT_ID: datagusto-app
+  KEYCLOAK_ADMIN_CLIENT_ID: datagusto-backend-admin
+  KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?KC_CLIENT_SECRET is required (openssl rand -hex 16)}
+  KC_BACKEND_ADMIN_CLIENT_SECRET: ${KC_BACKEND_ADMIN_CLIENT_SECRET:?KC_BACKEND_ADMIN_CLIENT_SECRET is required (openssl rand -hex 16)}
+  # How long (seconds) cached OIDC metadata and signing keys may be used while the
+  # identity provider cannot be reached
+  OIDC_MAX_STALE_SECONDS: ${OIDC_MAX_STALE_SECONDS:-86400}
 
 services:
   proxy:
@@ -33,11 +42,21 @@ services:
       - "${HTTP_PORT:-80}:80"
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    # restart: true restarts the proxy when compose recreates one of these services (an
+    # upgrade does). nginx looks the addresses up once, at start, so after a container
+    # got a new address it would keep sending requests to the old one (502).
     depends_on:
       frontend:
         condition: service_started
+        restart: true
       backend:
         condition: service_healthy
+        restart: true
+      # started, not healthy: the proxy only needs the container to exist so its
+      # name resolves. Keycloak needs a short while to become ready.
+      keycloak:
+        condition: service_started
+        restart: true
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
       interval: 30s
@@ -56,18 +75,36 @@ services:
     environment:
       NODE_ENV: production
       NEXT_PUBLIC_DISABLE_DEVTOOLS: "true"
+      # Read by the Next.js server at run time: the sign-in BFF (users sign in on Keycloak, the server keeps the tokens)
+      BACKEND_INTERNAL_URL: http://backend:8000
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080/auth
+      KEYCLOAK_PUBLIC_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (e.g. http://datagusto.example.local)}/auth
+      KEYCLOAK_REALM: datagusto
+      KEYCLOAK_CLIENT_ID: datagusto-app
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?KC_CLIENT_SECRET is required (openssl rand -hex 16)}
+      FRONTEND_BASE_URL: ${PUBLIC_BASE_URL}
     logging: *logging
     networks: [datagusto]
 
   backend-migrations:
     image: ${IMAGE_REGISTRY:-}datagusto-backend:${DATAGUSTO_VERSION:?DATAGUSTO_VERSION is required}
-    command: ["alembic", "upgrade", "head"]
+    # The existing users move into Keycloak first: the migrations then add users.email and
+    # drop user_login_password, so their password hashes must be in Keycloak by then (#268).
+    # A failure stops here, before any change to the schema.
+    command: ["sh", "-c", "python -m app.scripts.migrate_users_to_keycloak --yes && alembic upgrade head && python -m app.scripts.cleanup_sso_identity_links --yes"]
     environment:
       <<: *backend-env
       PYTHONPATH: /app
     depends_on:
       postgres:
         condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      # The realm is brought up to date first: the user migration needs the current client
+      # secrets, the manage-users role and the bcrypt provider, none of which an existing
+      # realm gets by itself.
+      keycloak-realm-sync:
+        condition: service_completed_successfully
     logging: *logging
     networks: [datagusto]
 
@@ -90,8 +127,10 @@ services:
       CORS_ALLOW_ORIGINS: ${PUBLIC_BASE_URL}
       # Password sign-up. Keep false; enable temporarily to create the first account.
       ENABLE_REGISTRATION: ${ENABLE_REGISTRATION:-false}
-      # SSO is a separate override; this deployment runs password login only.
-      ENABLE_SSO_PREVIEW: "false"
+      # "multi" (default) or "single". See .env.example.
+      TENANCY_MODE: ${TENANCY_MODE:-multi}
+      # First-run setup of a single-tenant install. Empty: generated and logged.
+      SETUP_CODE: ${SETUP_CODE:-}
       # LLM provider (optional). See .env.example.
       LLM_PROVIDER: ${LLM_PROVIDER:-}
       LLM_MODEL: ${LLM_MODEL:-}
@@ -115,6 +154,8 @@ services:
       LLM_JUDGE_MAX_TOKENS: ${LLM_JUDGE_MAX_TOKENS:-128}
       DRIFT_DETECTION_ENABLED: ${DRIFT_DETECTION_ENABLED:-false}
       INCIDENT_DETECTION_ENABLED: ${INCIDENT_DETECTION_ENABLED:-true}
+      AWS_ACCOUNT_CHECK_ENABLED: ${AWS_ACCOUNT_CHECK_ENABLED:-true}
+      POLICY_PROPOSALS_ENABLED: ${POLICY_PROPOSALS_ENABLED:-true}
       SIMILAR_SESSIONS_ENABLED: ${SIMILAR_SESSIONS_ENABLED:-false}
       # Notifications (optional)
       NOTIFICATIONS_ENABLED: ${NOTIFICATIONS_ENABLED:-true}
@@ -126,7 +167,7 @@ services:
       # ssl module with no trusted CAs, so it defaults to the system bundle.
       HTTP_PROXY: ${HTTP_PROXY:-}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
-      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,postgres,frontend,backend}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,postgres,frontend,backend,keycloak}
       SSL_CERT_FILE: ${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}
     volumes:
       - ./ca:/etc/datagusto/ca:ro
@@ -139,6 +180,90 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    logging: *logging
+    networks: [datagusto]
+
+  keycloak:
+    image: ${IMAGE_REGISTRY:-}datagusto-keycloak:${DATAGUSTO_VERSION:?DATAGUSTO_VERSION is required}
+    restart: unless-stopped
+    environment:
+      # Keycloak keeps its tables in the keycloak schema of the same database.
+      # keycloak-db-init creates the schema, Keycloak does not.
+      KC_DB_URL: jdbc:postgresql://${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-datagusto}
+      KC_DB_SCHEMA: keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER:-datagusto}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      # The address users type, plus the /auth path the proxy serves Keycloak under.
+      KC_HOSTNAME: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (e.g. http://datagusto.example.local)}/auth
+      KC_PROXY_HEADERS: xforwarded
+      # Plain HTTP is the default here, so the realm does not insist on HTTPS (the app
+      # itself runs on HTTP too). docker-compose.tls.yml sets it back to "external". Applied by
+      # the first import, and by upgrade-realm.sh later.
+      KC_SSL_REQUIRED: none
+      # For upgrade-realm.sh and kcadm run inside the container: Keycloak is under /auth.
+      KEYCLOAK_URL: http://localhost:8080/auth
+      # First start only: the account for Keycloak's own admin console (master realm).
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?KC_BOOTSTRAP_ADMIN_PASSWORD is required (openssl rand -hex 16)}
+      # First start only: realm import. Must match the secrets the backend gets.
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?KC_CLIENT_SECRET is required (openssl rand -hex 16)}
+      KC_BACKEND_ADMIN_CLIENT_SECRET: ${KC_BACKEND_ADMIN_CLIENT_SECRET:?KC_BACKEND_ADMIN_CLIENT_SECRET is required (openssl rand -hex 16)}
+      FRONTEND_URL: ${PUBLIC_BASE_URL}
+    depends_on:
+      keycloak-db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080; echo -e \"GET /auth/health/ready HTTP/1.1\r\nHost: localhost:8080\r\nConnection: close\r\n\r\n\" >&3; grep -q \"^HTTP/1.1 200\" <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    logging: *logging
+    networks: [datagusto]
+
+  # Applies docker/keycloak/upgrade-realm.sh to the realm on every start. Keycloak imports
+  # realm-import.json only when the realm does not exist, so an existing realm would never
+  # get the settings a release needs. The script is idempotent: on a fresh install it
+  # changes nothing. A failure stops the migrations and the backend (see the log of this
+  # container). It signs in as the master-realm admin: after the admin password was
+  # changed, set UPGRADE_ADMIN_USER and UPGRADE_ADMIN_PASSWORD in .env.
+  keycloak-realm-sync:
+    image: ${IMAGE_REGISTRY:-}datagusto-keycloak:${DATAGUSTO_VERSION:?DATAGUSTO_VERSION is required}
+    restart: "no"
+    entrypoint: ["bash", "/opt/keycloak/data/import/upgrade-realm.sh"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080/auth
+      KEYCLOAK_REALM: datagusto
+      # Same value as on keycloak (docker-compose.tls.yml changes both)
+      KC_SSL_REQUIRED: none
+      KC_CLIENT_SECRET: ${KC_CLIENT_SECRET:?KC_CLIENT_SECRET is required (openssl rand -hex 16)}
+      KC_BACKEND_ADMIN_CLIENT_SECRET: ${KC_BACKEND_ADMIN_CLIENT_SECRET:?KC_BACKEND_ADMIN_CLIENT_SECRET is required (openssl rand -hex 16)}
+      UPGRADE_ADMIN_USER: ${UPGRADE_ADMIN_USER:-${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}}
+      UPGRADE_ADMIN_PASSWORD: ${UPGRADE_ADMIN_PASSWORD:-${KC_BOOTSTRAP_ADMIN_PASSWORD:?KC_BOOTSTRAP_ADMIN_PASSWORD is required (openssl rand -hex 16)}}
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    logging: *logging
+    networks: [datagusto]
+
+  # Creates the keycloak schema before Keycloak starts. Safe to run on every start,
+  # also on an existing database and an external PostgreSQL server.
+  keycloak-db-init:
+    image: postgres:15-alpine
+    restart: "no"
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    command:
+      - psql
+      - --set=ON_ERROR_STOP=1
+      - --host=${POSTGRES_HOST:-postgres}
+      - --port=${POSTGRES_PORT:-5432}
+      - --username=${POSTGRES_USER:-datagusto}
+      - --dbname=${POSTGRES_DB:-datagusto}
+      - --command=CREATE SCHEMA IF NOT EXISTS keycloak
+    depends_on:
+      postgres:
+        condition: service_healthy
     logging: *logging
     networks: [datagusto]
 

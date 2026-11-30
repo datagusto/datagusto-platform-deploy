@@ -4,11 +4,20 @@
 #
 # Set POSTGRES_HOST / POSTGRES_PORT / POSTGRES_DB / POSTGRES_USER /
 # POSTGRES_PASSWORD in .env. The database must exist and the user must be
-# allowed to create tables and the pg_trgm extension.
+# allowed to create tables and the pg_trgm extension. Keycloak keeps its tables in
+# a "keycloak" schema of the same database, so the user must also be allowed to
+# create schemas (GRANT CREATE ON DATABASE <db> TO <user>).
 # Requires Docker Compose v2.24 or later (!reset).
 services:
   postgres:
     profiles: ["bundled-db"]
 
+  # No bundled database to wait for. The user migration that runs first still needs
+  # Keycloak, which the realm sync waits for. A plain !reset would drop that too.
   backend-migrations:
+    depends_on: !override
+      keycloak-realm-sync:
+        condition: service_completed_successfully
+
+  keycloak-db-init:
     depends_on: !reset {}
