@@ -6,6 +6,15 @@
 # Set PUBLIC_BASE_URL to https://... in .env. Port 80 keeps answering and
 # redirects to HTTPS.
 services:
+  keycloak:
+    environment:
+      KC_SSL_REQUIRED: external
+
+  # Must agree with keycloak: the sync sets the realm's sslRequired on every start
+  keycloak-realm-sync:
+    environment:
+      KC_SSL_REQUIRED: external
+
   proxy:
     ports:
       - "${HTTP_PORT:-80}:80"
