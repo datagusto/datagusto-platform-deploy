@@ -34,6 +34,18 @@ x-backend-env: &backend-env
   # identity provider cannot be reached
   OIDC_MAX_STALE_SECONDS: ${OIDC_MAX_STALE_SECONDS:-86400}
 
+# Keycloak's mail server (optional), for "forgot password". Empty KC_SMTP_HOST = off.
+# Read by upgrade-realm.sh, so both containers that can run it get them.
+x-keycloak-smtp-env: &keycloak-smtp-env
+  KC_SMTP_HOST: ${KC_SMTP_HOST:-}
+  KC_SMTP_PORT: ${KC_SMTP_PORT:-}
+  KC_SMTP_FROM: ${KC_SMTP_FROM:-}
+  KC_SMTP_FROM_DISPLAY_NAME: ${KC_SMTP_FROM_DISPLAY_NAME:-}
+  KC_SMTP_USER: ${KC_SMTP_USER:-}
+  KC_SMTP_PASSWORD: ${KC_SMTP_PASSWORD:-}
+  KC_SMTP_SSL: ${KC_SMTP_SSL:-}
+  KC_SMTP_STARTTLS: ${KC_SMTP_STARTTLS:-}
+
 services:
   proxy:
     image: nginx:1.30.7-alpine
@@ -187,6 +199,7 @@ services:
     image: ${IMAGE_REGISTRY:-}datagusto-keycloak:${DATAGUSTO_VERSION:?DATAGUSTO_VERSION is required}
     restart: unless-stopped
     environment:
+      <<: *keycloak-smtp-env
       # Keycloak keeps its tables in the keycloak schema of the same database.
       # keycloak-db-init creates the schema, Keycloak does not.
       KC_DB_URL: jdbc:postgresql://${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-datagusto}
@@ -232,6 +245,7 @@ services:
     restart: "no"
     entrypoint: ["bash", "/opt/keycloak/data/import/upgrade-realm.sh"]
     environment:
+      <<: *keycloak-smtp-env
       KEYCLOAK_URL: http://keycloak:8080/auth
       KEYCLOAK_REALM: datagusto
       # Same value as on keycloak (docker-compose.tls.yml changes both)
