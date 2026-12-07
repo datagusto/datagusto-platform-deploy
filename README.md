@@ -9,8 +9,8 @@ deployment.
 
 By default the deployment runs the `latest` image tag, which datagusto moves
 to each stable release, and `main` of this repository always matches it.
-The tags of this repository match the image versions (`v0.1.9` ↔ image
-`0.1.9`) for deployments that pin a version.
+The tags of this repository match the image versions (`v0.1.10` ↔ image
+`0.1.10`) for deployments that pin a version.
 
 > **Upgrading from 0.1.8 or earlier:** 0.1.9 moves sign-in to Keycloak and
 > needs new values in `.env` and the new files of this repository. Follow
@@ -378,8 +378,16 @@ it.
   `docker compose up -d`; the realm sync applies the new values.
 - **Sign-in rules** (set on the first start): passwords need at least 8
   characters, 10 wrong passwords lock the account for a growing time up to 15
-  minutes, and sessions last 7 days. Forgot-password and email verification
-  are off, because they need a mail server.
+  minutes, and sessions last 7 days. Email verification is off.
+- **Forgot password:** off until you give Keycloak a mail server; if you do not
+  want it, there is nothing to add to `.env`. To turn it on, set
+  `KC_SMTP_HOST` and `KC_SMTP_FROM` (and, as needed, the other `KC_SMTP_*`
+  values in `.env.example`), then run `docker compose up -d`. The sign-in page
+  then shows "Forgot Password?". Test it by requesting a reset for your own
+  account; the mailed link lasts 5 minutes.
+  Known limitation: reset requests are not rate limited, so every request sends
+  an e-mail. Later Keycloak versions add a cooldown per user; it applies once a
+  release of this bundle ships such a version.
 - **Single sign-on** through your own identity provider is not part of this
   release.
 
