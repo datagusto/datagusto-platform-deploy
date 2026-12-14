@@ -9,8 +9,8 @@ deployment.
 
 By default the deployment runs the `latest` image tag, which datagusto moves
 to each stable release, and `main` of this repository always matches it.
-The tags of this repository match the image versions (`v0.1.10` ↔ image
-`0.1.10`) for deployments that pin a version.
+The tags of this repository match the image versions (`v0.1.11` ↔ image
+`0.1.11`) for deployments that pin a version.
 
 > **Upgrading from 0.1.8 or earlier:** 0.1.9 moves sign-in to Keycloak and
 > needs new values in `.env` and the new files of this repository. Follow
