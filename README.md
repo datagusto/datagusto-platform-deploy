@@ -9,13 +9,18 @@ deployment.
 
 By default the deployment runs the `latest` image tag, which datagusto moves
 to each stable release, and `main` of this repository always matches it.
-The tags of this repository match the image versions (`v0.1.13` ↔ image
-`0.1.13`) for deployments that pin a version.
+The tags of this repository match the image versions (`v0.1.14` ↔ image
+`0.1.14`) for deployments that pin a version.
 
 > **Upgrading from 0.1.8 or earlier:** 0.1.9 moves sign-in to Keycloak and
 > needs new values in `.env` and the new files of this repository. Follow
 > [Upgrading to 0.1.9](#upgrading-to-019-sign-in-moves-to-keycloak) before
 > you run `docker compose pull`.
+
+> **Upgrading from 0.1.13 or earlier:** from 0.1.14 an organization without a
+> valid license is read-only. Read
+> [Upgrading to 0.1.14](#upgrading-to-0114-a-license-is-required) before you
+> run `docker compose pull`.
 
 | File | Purpose |
 |---|---|
@@ -225,6 +230,30 @@ Roll back by setting `DATAGUSTO_VERSION` to the previous version (see the
 label command in section 2 to find it), checking out that version's tag of
 this repository, and, if the migration changed the schema, restoring the
 database dump.
+
+### Upgrading to 0.1.14: a license is required
+
+From 0.1.14 every organization needs a valid license. An organization whose
+license is missing, expired or over its Validation cap becomes read-only when
+you upgrade: projects, agents and policies cannot be changed. Organization
+settings, users and the license itself can still be changed, and tool calls
+are still judged and recorded.
+
+1. Before upgrading, open "License & usage" for each organization and check
+   that a license is active, has not expired and is under its cap. If not, ask
+   datagusto for a license key first.
+2. A license that is already active stays as it is. A key you have not
+   activated yet may have been signed with an earlier signing key, which 0.1.14
+   does not accept; ask datagusto for a new one if activation fails.
+3. `LICENSE_PUBLIC_KEY` is no longer read. Remove it from `.env`.
+4. Back up the database, then upgrade as described above. The upgrade changes
+   the schema; to go back to an earlier version, restore the dump.
+
+New settings are listed in `.env.example`; the new features under "single
+features" are off by default, except latent risks. If you use a vLLM model that
+thinks by default (gemma4, for example), set `LLM_VLLM_SEND_THINKING_OFF=true`:
+otherwise judging can take longer than the plugins wait, and harmless tool calls
+are stopped.
 
 ### Upgrading to 0.1.9: sign-in moves to Keycloak
 
